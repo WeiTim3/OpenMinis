@@ -176,8 +176,8 @@ jobs:
             echo "跳过 ldid 签名（缺 entitlements 或 ldid）"
           fi
 
-          ls -lh ../*.ipa
-          shasum -a 256 ../*.ipa | tee ../SHA256SUMS.txt
+          ls -lh ./*.ipa
+          shasum -a 256 ./*.ipa | tee ./SHA256SUMS.txt
 
       - name: 上传 IPA
         uses: actions/upload-artifact@v4
