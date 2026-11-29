@@ -18,7 +18,7 @@ on:
       entitlements:
         description: "JIT 版附加权限档位"
         type: choice
-        options: ["none", "dc", "dcplat"]
+        options: ["none", "dc", "dcplat", "platset"]
         default: "none"
 
 concurrency:
@@ -184,11 +184,13 @@ jobs:
           # 不要加 com.apple.private.cs.debugger / get-task-allow —— 前者会被 AMFI 直接
           # kill（表现为启动闪退），后者 TrollStore 签名时自己会给。
           d["dynamic-codesigning"] = True
-          if MODE == "dcplat":
-              # TrollStore 系自签设备的常规组合：JIT 权限 + 平台应用 + 可调试
+          if MODE in ("dcplat", "platset"):
               d["platform-application"] = True
               d["get-task-allow"] = True
               d["run-unsigned-code"] = True
+          if MODE == "platset":
+              # 单变量对照：只要平台应用三件套，不要 dynamic-codesigning
+              d.pop("dynamic-codesigning", None)
           with open(dst, "wb") as fh:
               plistlib.dump(d, fh)
           print("jit entitlements ->", dst, sorted(d))
