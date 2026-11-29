@@ -170,9 +170,10 @@ jobs:
           src, dst = sys.argv[1], "/tmp/Minis-jit.entitlements"
           with open(src, "rb") as fh:
               d = plistlib.load(fh)
+          # 只加这一个：TrollStore 环境下允许 mmap 可执行内存（UTM/PPSSPP 同款做法）。
+          # 不要加 com.apple.private.cs.debugger / get-task-allow —— 前者会被 AMFI 直接
+          # kill（表现为启动闪退），后者 TrollStore 签名时自己会给。
           d["dynamic-codesigning"] = True
-          d["com.apple.private.cs.debugger"] = True
-          d["get-task-allow"] = True
           with open(dst, "wb") as fh:
               plistlib.dump(d, fh)
           print("jit entitlements ->", dst, sorted(d))
