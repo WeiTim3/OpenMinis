@@ -15,6 +15,11 @@ on:
         type: choice
         options: ["off", "on"]
         default: "off"
+      entitlements:
+        description: "JIT 版附加权限档位"
+        type: choice
+        options: ["none", "dc", "dcplat"]
+        default: "none"
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -30,6 +35,7 @@ jobs:
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
       CONFIGURATION: ${{ inputs.configuration }}
       JIT: ${{ inputs.jit }}
+      ENT_MODE: ${{ inputs.entitlements }}
       LANG: en_US.UTF-8
     steps:
       - name: Checkout（含子模块 deps/ish）
@@ -105,6 +111,9 @@ jobs:
           # 同一批页面的 RW 视图 + RX 视图，需要 dynamic-codesigning 权限）
           sed -i '' 's/-Djit_emit=false/-Djit_emit=true/g' deps/build_ish.sh
           grep -n 'jit_emit' deps/build_ish.sh
+          # [diag] 装文件闸门：默认不启用 JIT，/var/minis/.jit_on 存在时才启用
+          python3 .github/jit-gate-patch.py
+          grep -n -A8 'diag-gate' deps/ish/asbestos/guest-arm64/jit.c
           # 让缓存失效：jit 与非 jit 的 build-ios 不能混用
           rm -rf deps/ish/build-ios deps/libs
 
@@ -163,10 +172,11 @@ jobs:
 
           # 2) 用仓库 entitlements 做 ldid 签名的版本（TrollStore 装它更省事）
           ENT="$GITHUB_WORKSPACE/src/ios/Minis.entitlements"
-          if [ "${JIT}" = "on" ]; then
+          if [ "${JIT}" = "on" ] && [ "${ENT_MODE}" != "none" ]; then
             # 运行时 JIT 需要可执行内存权限：补上 dynamic-codesigning（TrollStore 环境下生效）
             python3 - "$ENT" <<'PY'
-          import plistlib, sys
+          import os, plistlib, sys
+          MODE = os.environ.get("ENT_MODE", "dc")
           src, dst = sys.argv[1], "/tmp/Minis-jit.entitlements"
           with open(src, "rb") as fh:
               d = plistlib.load(fh)
@@ -174,6 +184,11 @@ jobs:
           # 不要加 com.apple.private.cs.debugger / get-task-allow —— 前者会被 AMFI 直接
           # kill（表现为启动闪退），后者 TrollStore 签名时自己会给。
           d["dynamic-codesigning"] = True
+          if MODE == "dcplat":
+              # TrollStore 系自签设备的常规组合：JIT 权限 + 平台应用 + 可调试
+              d["platform-application"] = True
+              d["get-task-allow"] = True
+              d["run-unsigned-code"] = True
           with open(dst, "wb") as fh:
               plistlib.dump(d, fh)
           print("jit entitlements ->", dst, sorted(d))
@@ -217,7 +232,7 @@ jobs:
       - name: 上传 IPA
         uses: actions/upload-artifact@v4
         with:
-          name: minis-ios-${{ inputs.configuration }}-jit-${{ inputs.jit }}
+          name: minis-ios-${{ inputs.configuration }}-jit-${{ inputs.jit }}-ent-${{ inputs.entitlements }}
           path: |
             build/Build/Products/**/*.ipa
             build/Build/Products/**/SHA256SUMS.txt
