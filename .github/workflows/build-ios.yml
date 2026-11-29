@@ -10,6 +10,11 @@ on:
         type: choice
         options: [Release, Debug]
         default: Release
+      jit:
+        description: "运行时 JIT（仅 TrollStore/自签可装；开启后可执行内存，速度接近原生）"
+        type: choice
+        options: [off, on]
+        default: off
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -24,6 +29,7 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
       CONFIGURATION: ${{ inputs.configuration }}
+      JIT: ${{ inputs.jit }}
       LANG: en_US.UTF-8
     steps:
       - name: Checkout（含子模块 deps/ish）
@@ -76,7 +82,7 @@ jobs:
           go-version: "1.25.x"
           cache: false
 
-      - name: 缓存原生依赖产物
+      - name: 原生依赖缓存
         uses: actions/cache@v4
         with:
           path: |
@@ -89,6 +95,18 @@ jobs:
             ~/go/pkg/mod
           key: ios-deps-${{ runner.os }}-${{ hashFiles('deps/*.sh', 'deps/ffmpeg-patch/**') }}
           restore-keys: ios-deps-${{ runner.os }}-
+
+      - name: 可选：把 iSH 编成运行时 JIT 版
+        if: inputs.jit == 'on'
+        run: |
+          set -euo pipefail
+          # 默认 -Djit=true -Djit_emit=false（AOT-only，不映射可执行内存，App Store 安全）
+          # 改成 true 后 iSH 在运行时把 guest 的 ARM64 翻译成 host 机器码（iOS 上走 dual-map:
+          # 同一批页面的 RW 视图 + RX 视图，需要 dynamic-codesigning 权限）
+          sed -i '' 's/-Djit_emit=false/-Djit_emit=true/g' deps/build_ish.sh
+          grep -n 'jit_emit' deps/build_ish.sh
+          # 让缓存失效：jit 与非 jit 的 build-ios 不能混用
+          rm -rf deps/ish/build-ios deps/libs
 
       - name: 构建原生依赖（顺序不能乱：LAME → FFmpeg → iSH → rootfs → rclone）
         run: |
@@ -145,6 +163,22 @@ jobs:
 
           # 2) 用仓库 entitlements 做 ldid 签名的版本（TrollStore 装它更省事）
           ENT="$GITHUB_WORKSPACE/src/ios/Minis.entitlements"
+          if [ "${JIT}" = "on" ]; then
+            # 运行时 JIT 需要可执行内存权限：补上 dynamic-codesigning（TrollStore 环境下生效）
+            python3 - "$ENT" <<'PY'
+          import plistlib, sys
+          src, dst = sys.argv[1], "/tmp/Minis-jit.entitlements"
+          with open(src, "rb") as fh:
+              d = plistlib.load(fh)
+          d["dynamic-codesigning"] = True
+          d["com.apple.private.cs.debugger"] = True
+          d["get-task-allow"] = True
+          with open(dst, "wb") as fh:
+              plistlib.dump(d, fh)
+          print("jit entitlements ->", dst, sorted(d))
+          PY
+            ENT=/tmp/Minis-jit.entitlements
+          fi
           if [ -f "$ENT" ] && command -v ldid > /dev/null; then
             mkdir -p out/Payload && cp -R stage/"$APP_NAME" out/Payload/
             python3 - "$ENT" <<'PY'
@@ -182,7 +216,7 @@ jobs:
       - name: 上传 IPA
         uses: actions/upload-artifact@v4
         with:
-          name: minis-ios-${{ inputs.configuration }}
+          name: minis-ios-${{ inputs.configuration }}-jit-${{ inputs.jit }}
           path: |
             build/Build/Products/**/*.ipa
             build/Build/Products/**/SHA256SUMS.txt
@@ -201,7 +235,8 @@ jobs:
             echo "|---|---|"
             echo "| 提交 | \`${GITHUB_SHA:0:7}\` |"
             echo "| 配置 | ${CONFIGURATION} |"
-            echo "| 签名 | 未签名 / ldid(Minis.entitlements) |"
+            echo "| 签名 | 未签名 / ldid(Minis.entitlements${JIT:+, JIT=$JIT}) |"
+            echo "| JIT | ${JIT} |"
             echo ""
             echo "安装：下载 \`.ipa\` 到手机，用 **TrollStore** 打开安装。"
           } >> "$GITHUB_STEP_SUMMARY"
