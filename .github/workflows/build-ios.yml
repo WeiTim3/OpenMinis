@@ -41,12 +41,34 @@ jobs:
       - name: 安装 Metal Toolchain（FFmpeg 的 yadif_videotoolbox 需要）
         run: sudo xcodebuild -downloadComponent MetalToolchain || echo "跳过：Metal Toolchain 安装失败，仅少一个滤镜"
 
-      - name: 安装构建依赖（ninja / meson / llvm / libarchive / ldid）
+      - name: 安装构建依赖（ninja / meson / llvm / lld / libarchive / ldid）
         run: |
+          set -euo pipefail
           brew install ninja meson libarchive pkg-config ldid
           brew install llvm
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          # iSH 的 VDSO 交叉链接（-target aarch64-linux-gnu -fuse-ld=lld）需要一个 ELF 链接器。
+          # Homebrew 的 llvm 公式已不再自带 lld，要单独装，并放进 clang 同目录供 -fuse-ld=lld 解析。
+          brew install lld || true
+          LLVM_BIN="$(brew --prefix llvm)/bin"
+          for dir in "$(brew --prefix lld 2>/dev/null)/bin" "$(brew --prefix llvm 2>/dev/null)/bin"; do
+            for f in ld.lld ld64.lld lld; do
+              if [ -x "$dir/$f" ] && [ "$dir" != "$LLVM_BIN" ]; then
+                ln -sf "$dir/$f" "$LLVM_BIN/$f"
+              fi
+            done
+          done
+          echo "$LLVM_BIN" >> "$GITHUB_PATH"
           echo "$(brew --prefix)/opt/libarchive/bin" >> "$GITHUB_PATH"
+          ls -l "$LLVM_BIN" | grep -i lld || echo "警告：没找到 lld"
+
+      - name: 自检：clang 能用 lld 交叉链接 ELF
+        run: |
+          set -euo pipefail
+          CLANG="$(brew --prefix llvm)/bin/clang"
+          printf 'int f(void){return 0;}\n' > /tmp/t.c
+          "$CLANG" -target aarch64-linux-gnu -fuse-ld=lld -shared -fPIC -nostdlib \
+            -o /tmp/t.so /tmp/t.c
+          ls -l /tmp/t.so && echo "LLD OK"
 
       - name: Set up Go 1.25（rclone XCFramework 需要）
         uses: actions/setup-go@v5
