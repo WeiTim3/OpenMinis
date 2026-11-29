@@ -13,8 +13,8 @@ on:
       jit:
         description: "运行时 JIT（仅 TrollStore/自签可装；开启后可执行内存，速度接近原生）"
         type: choice
-        options: [off, on]
-        default: off
+        options: ["off", "on"]
+        default: "off"
 
 concurrency:
   group: ios-${{ github.ref }}
