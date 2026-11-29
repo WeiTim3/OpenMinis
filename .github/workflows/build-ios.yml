@@ -1,0 +1,185 @@
+name: Build iOS (unsigned IPA)
+
+# 手动触发：Actions → Build iOS → Run workflow
+# 产物：未签名 .ipa（TrollStore 可直接装）+ 用仓库 Minis.entitlements 做过 ldid 签名的 .ipa
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: "Xcode 构建配置"
+        type: choice
+        options: [Release, Debug]
+        default: Release
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # macos-26 = Apple Silicon + Xcode 26.x（默认 26.6，含 iOS 26.x SDK）
+    runs-on: macos-26
+    timeout-minutes: 300
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      CONFIGURATION: ${{ inputs.configuration }}
+      LANG: en_US.UTF-8
+    steps:
+      - name: Checkout（含子模块 deps/ish）
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: 打印工具链版本
+        run: |
+          xcodebuild -version
+          echo "iPhoneOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+          uname -m
+
+      - name: 安装 Metal Toolchain（FFmpeg 的 yadif_videotoolbox 需要）
+        run: sudo xcodebuild -downloadComponent MetalToolchain || echo "跳过：Metal Toolchain 安装失败，仅少一个滤镜"
+
+      - name: 安装构建依赖（ninja / meson / llvm / libarchive / ldid）
+        run: |
+          brew install ninja meson libarchive pkg-config ldid
+          brew install llvm
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix)/opt/libarchive/bin" >> "$GITHUB_PATH"
+
+      - name: Set up Go 1.25（rclone XCFramework 需要）
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache: false
+
+      - name: 缓存原生依赖产物
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps/lame-build
+            deps/frameworks
+            deps/libs
+            deps/include
+            deps/resources
+            deps/ish/build-*
+            ~/go/pkg/mod
+          key: ios-deps-${{ runner.os }}-${{ hashFiles('deps/*.sh', 'deps/ffmpeg-patch/**') }}
+          restore-keys: ios-deps-${{ runner.os }}-
+
+      - name: 构建原生依赖（顺序不能乱：LAME → FFmpeg → iSH → rootfs → rclone）
+        run: |
+          set -euo pipefail
+          chmod +x deps/*.sh scripts/*.sh
+          ./deps/build_lame.sh
+          ./deps/build_ffmpeg.sh
+          ./deps/build_ish.sh
+          ./deps/prepare_alpine_rootfs.sh
+          ./deps/build_rclone_ios.sh
+          echo "--- 产物 ---"
+          ls -d deps/frameworks/*.framework deps/frameworks/*.xcframework deps/libs deps/resources/* 2>/dev/null || true
+
+      - name: 生成构建期配置文件
+        run: |
+          cd src/ios/Configs
+          [ -f ProviderCustomization.xcconfig ] || \
+            cp ProviderCustomization.xcconfig.example ProviderCustomization.xcconfig
+
+      - name: xcodebuild（关闭签名，产出 device arm64 .app）
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          xcodebuild \
+            -project src/ios/Minis.xcodeproj \
+            -scheme Minis \
+            -configuration "${CONFIGURATION}" \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            build 2>&1 | tee build/xcodebuild.log
+          APP=$(find build/Build/Products -name 'Minis.app' -maxdepth 3 | head -1)
+          [ -n "$APP" ] || { echo "找不到 Minis.app"; exit 1; }
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          echo "构建产物: $APP"
+
+      - name: 打包 IPA（unsigned + ldid 签名两个版本）
+        run: |
+          set -euo pipefail
+          PRODUCT_DIR="$(dirname "$APP")"
+          cd "$PRODUCT_DIR"
+          APP_NAME=$(basename "$APP")
+
+          rm -rf stage out && mkdir -p stage
+          cp -R "$APP_NAME" stage/
+
+          # 1) 未签名版本
+          mkdir -p out/Payload && cp -R stage/"$APP_NAME" out/Payload/
+          ( cd out && zip -qry "../Minis-${CONFIGURATION}-unsigned.ipa" Payload )
+          rm -rf out
+
+          # 2) 用仓库 entitlements 做 ldid 签名的版本（TrollStore 装它更省事）
+          ENT="$GITHUB_WORKSPACE/src/ios/Minis.entitlements"
+          if [ -f "$ENT" ] && command -v ldid > /dev/null; then
+            mkdir -p out/Payload && cp -R stage/"$APP_NAME" out/Payload/
+            python3 - "$ENT" <<'PY'
+          import os, subprocess, sys
+          ent = sys.argv[1]
+          magic = {b"\xca\xfe\xba\xbe", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe",
+                   b"\xbe\xba\xfe\xca", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce"}
+          ok = fail = 0
+          for root, _dirs, files in os.walk("out/Payload"):
+              for f in files:
+                  p = os.path.join(root, f)
+                  try:
+                      with open(p, "rb") as fh:
+                          head = fh.read(4)
+                  except OSError:
+                      continue
+                  if head not in magic:
+                      continue
+                  r = subprocess.run(["ldid", f"-S{ent}", p], capture_output=True)
+                  if r.returncode == 0:
+                      ok += 1
+                  else:
+                      fail += 1
+                      print("sign failed:", p, r.stderr.decode()[:120])
+          print(f"signed {ok} Mach-O binaries, {fail} failed")
+          PY
+            ( cd out && zip -qry "../Minis-${CONFIGURATION}-ldid.ipa" Payload )
+          else
+            echo "跳过 ldid 签名（缺 entitlements 或 ldid）"
+          fi
+
+          ls -lh ../*.ipa
+          shasum -a 256 ../*.ipa | tee ../SHA256SUMS.txt
+
+      - name: 上传 IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: minis-ios-${{ inputs.configuration }}
+          path: |
+            build/Build/Products/**/*.ipa
+            build/Build/Products/**/SHA256SUMS.txt
+            build/Build/Products/**/*.dSYM
+            build/xcodebuild.log
+            src/ios/Minis.entitlements
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: 摘要
+        run: |
+          {
+            echo "### iOS 构建完成"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "|---|---|"
+            echo "| 提交 | \`${GITHUB_SHA:0:7}\` |"
+            echo "| 配置 | ${CONFIGURATION} |"
+            echo "| 签名 | 未签名 / ldid(Minis.entitlements) |"
+            echo ""
+            echo "安装：下载 \`.ipa\` 到手机，用 **TrollStore** 打开安装。"
+          } >> "$GITHUB_STEP_SUMMARY"
