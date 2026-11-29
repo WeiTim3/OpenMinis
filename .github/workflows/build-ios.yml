@@ -241,6 +241,9 @@ jobs:
 
           ls -lh ./*.ipa
           shasum -a 256 ./*.ipa | tee ./SHA256SUMS.txt
+          # TrollStore 也认 .tipa 后缀（内容与 .ipa 完全相同，只是一个约定）
+          for f in ./*-ldid.ipa; do [ -f "$f" ] && cp "$f" "${f%-ldid.ipa}-ldid.tipa"; done
+          ls -lh ./*.tipa 2>/dev/null || true
 
       - name: 上传 IPA
         uses: actions/upload-artifact@v4
@@ -248,6 +251,7 @@ jobs:
           name: minis-ios-${{ inputs.configuration }}-jit-${{ inputs.jit }}-ent-${{ inputs.entitlements }}
           path: |
             build/Build/Products/**/*.ipa
+            build/Build/Products/**/*.tipa
             build/Build/Products/**/SHA256SUMS.txt
             build/Build/Products/**/*.dSYM
             build/xcodebuild.log
