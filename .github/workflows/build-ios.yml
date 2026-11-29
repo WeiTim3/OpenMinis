@@ -18,7 +18,7 @@ on:
       entitlements:
         description: "JIT 版附加权限档位"
         type: choice
-        options: ["none", "dc", "dcplat", "platset"]
+        options: ["none", "dc", "dcplat", "platset", "dcmain"]
         default: "none"
 
 concurrency:
@@ -174,10 +174,10 @@ jobs:
           ENT="$GITHUB_WORKSPACE/src/ios/Minis.entitlements"
           if [ "${JIT}" = "on" ] && [ "${ENT_MODE}" != "none" ]; then
             # 运行时 JIT 需要可执行内存权限：补上 dynamic-codesigning（TrollStore 环境下生效）
-            python3 - "$ENT" <<'PY'
+            python3 - "$ENT" "/tmp/Minis-jit.entitlements" <<'PY'
           import os, plistlib, sys
           MODE = os.environ.get("ENT_MODE", "dc")
-          src, dst = sys.argv[1], "/tmp/Minis-jit.entitlements"
+          src, dst = sys.argv[1], sys.argv[2]
           with open(src, "rb") as fh:
               d = plistlib.load(fh)
           # 只加这一个：TrollStore 环境下允许 mmap 可执行内存（UTM/PPSSPP 同款做法）。
@@ -199,9 +199,11 @@ jobs:
           fi
           if [ -f "$ENT" ] && command -v ldid > /dev/null; then
             mkdir -p out/Payload && cp -R stage/"$APP_NAME" out/Payload/
-            python3 - "$ENT" <<'PY'
+            python3 - "$ENT" "/tmp/Minis-jit.entitlements" <<'PY'
           import os, subprocess, sys
-          ent = sys.argv[1]
+          base_ent, jit_ent = sys.argv[1], sys.argv[2]
+          ent = base_ent
+          use_jit_for_main = os.environ.get("ENT_MODE") == "dcmain"
           magic = {b"\xca\xfe\xba\xbe", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe",
                    b"\xbe\xba\xfe\xca", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce"}
           ok = fail = 0
@@ -215,7 +217,8 @@ jobs:
                       continue
                   if head not in magic:
                       continue
-                  r = subprocess.run(["ldid", f"-S{ent}", p], capture_output=True)
+                  f_ent = jit_ent if (use_jit_for_main and p.endswith("Payload/Minis.app/Minis")) else base_ent
+                  r = subprocess.run(["ldid", f"-S{f_ent}", p], capture_output=True)
                   if r.returncode == 0:
                       ok += 1
                   else:
