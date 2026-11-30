@@ -23,21 +23,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: 用 Alpine 容器取 nodejs 22.23.5-r0（与设备同版本）
+      - name: 用 Alpine 容器下载并解开 nodejs 22.23.5-r0（aarch64）
         run: |
           set -euo pipefail
           mkdir -p overlay
           docker run --rm -v "$PWD/overlay:/out" alpine:3.21 sh -c '
             set -e
-            mkdir -p /out/etc/apk
-            cp -R /etc/apk/repositories /etc/apk/keys /out/etc/apk/ 2>/dev/null || cp /etc/apk/repositories /out/etc/apk/
-            apk add --root /out --initdb --arch aarch64 --no-scripts --no-cache nodejs=22.23.5-r0
-            ls -l /out/usr/bin/node && du -sh /out
+            apk update > /dev/null
+            mkdir -p /out/apks
+            apk fetch --arch aarch64 --recursive -o /out/apks nodejs=22.23.5-r0
+            ls /out/apks | head -20
+            mkdir -p /out/rootfs
+            for f in /out/apks/*.apk; do tar -xzf "$f" -C /out/rootfs; done
+            rm -rf /out/apks
+            ls -l /out/rootfs/usr/bin/node
+            du -sh /out/rootfs
           '
+
       - uses: actions/upload-artifact@v4
         with:
           name: node-overlay
-          path: overlay
+          path: overlay/rootfs
           retention-days: 7
 
   record:
