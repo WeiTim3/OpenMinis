@@ -32,9 +32,18 @@ jobs:
 
       - name: 工具链
         run: |
-          brew install meson ninja libarchive pkg-config || true
+          brew install meson ninja libarchive pkg-config lld || true
+          brew install llvm || true
+          LLVM_BIN="$(brew --prefix llvm)/bin"
+          for dir in "$(brew --prefix lld 2>/dev/null)/bin" "$LLVM_BIN"; do
+            for f in ld.lld ld64.lld lld; do
+              if [ -x "$dir/$f" ] && [ "$dir" != "$LLVM_BIN" ]; then ln -sf "$dir/$f" "$LLVM_BIN/$f"; fi
+            done
+          done
+          echo "$LLVM_BIN" >> "$GITHUB_PATH"
           python3 -m pip install --break-system-packages tqdm || python3 -m pip install tqdm || true
           meson --version; ninja --version; python3 -c "import tqdm; print('tqdm ok')"
+          ls "$LLVM_BIN" | grep -i lld || echo "no lld"
 
       - name: 构建 macOS CLI 版 iSH（带运行时 JIT）
         run: |
