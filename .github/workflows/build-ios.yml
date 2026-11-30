@@ -20,6 +20,11 @@ on:
         type: choice
         options: ["off", "on"]
         default: "off"
+      profile:
+        description: "JIT 调优档（default/nosimd/nopin/noloop/nolink）"
+        type: choice
+        options: ["default", "nosimd", "nopin", "noloop", "nolink"]
+        default: "default"
       entitlements:
         description: "JIT 版附加权限档位"
         type: choice
@@ -42,6 +47,7 @@ jobs:
       JIT: ${{ inputs.jit }}
       ENT_MODE: ${{ inputs.entitlements }}
       GATE: ${{ inputs.gate }}
+      JIT_PROFILE: ${{ inputs.profile }}
       LANG: en_US.UTF-8
     steps:
       - name: Checkout（含子模块 deps/ish）
@@ -117,6 +123,9 @@ jobs:
           # 同一批页面的 RW 视图 + RX 视图，需要 dynamic-codesigning 权限）
           sed -i '' 's/-Djit_emit=false/-Djit_emit=true/g' deps/build_ish.sh
           grep -n 'jit_emit' deps/build_ish.sh
+          # JIT 调优档（写死编译期默认值，因为运行期环境变量进不来）
+          python3 .github/jit-profile-patch.py
+          grep -n '\[tune\]' deps/ish/asbestos/guest-arm64/jit.c || true
           # 闸门只用于排查（宿主进程看不到 /var/minis，所以正式构建不加）
           if [ "${GATE}" = "on" ]; then
             python3 .github/jit-gate-patch.py
@@ -248,7 +257,7 @@ jobs:
       - name: 上传 IPA
         uses: actions/upload-artifact@v4
         with:
-          name: minis-ios-${{ inputs.configuration }}-jit-${{ inputs.jit }}-ent-${{ inputs.entitlements }}
+          name: minis-ios-${{ inputs.configuration }}-jit-${{ inputs.jit }}-${{ inputs.profile }}-ent-${{ inputs.entitlements }}
           path: |
             build/Build/Products/**/*.ipa
             build/Build/Products/**/*.tipa
