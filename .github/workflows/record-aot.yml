@@ -1,0 +1,279 @@
+name: Record AOJIT images + Build iOS
+
+# AOJIT = 预录制的 JIT 翻译镜像。用 macOS 上的 CLI 版 iSH（MAP_JIT）跑训练脚本，
+# 把 guest 模块的翻译结果录成 aot_<name>.S，再链进 iOS 包（libish_aot.a）。
+# 设备端不需要任何权限，运行时只安装这些预录代码。
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: "录制哪些模块"
+        type: choice
+        options: ["musl,busybox", "musl,busybox,zlib"]
+        default: "musl,busybox"
+
+concurrency:
+  group: aot-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  record:
+    runs-on: macos-26
+    timeout-minutes: 240
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      TARGETS: ${{ inputs.targets }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: 工具链
+        run: |
+          brew install meson ninja libarchive pkg-config || true
+          python3 -m pip install --break-system-packages tqdm || python3 -m pip install tqdm || true
+          meson --version; ninja --version; python3 -c "import tqdm; print('tqdm ok')"
+
+      - name: 构建 macOS CLI 版 iSH（带运行时 JIT）
+        run: |
+          set -euo pipefail
+          cd deps/ish
+          meson setup build-macos --buildtype=release \
+            -Dkernel=ish -Dengine=asbestos -Dguest_arch=arm64 \
+            -Djit=true -Djit_emit=true
+          ninja -C build-macos ish
+          ls -lh build-macos/ish
+          file build-macos/ish
+
+      - name: 给 CLI 签 JIT 权限（Apple Silicon 上 MAP_JIT 需要）
+        run: |
+          set -euo pipefail
+          cat > /tmp/jit.entitlements <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>com.apple.security.cs.allow-jit</key><true/>
+            <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
+            <key>com.apple.security.cs.disable-library-validation</key><true/>
+          </dict>
+          </plist>
+          EOF
+          codesign --force --sign - --entitlements /tmp/jit.entitlements deps/ish/build-macos/ish
+          codesign -d --entitlements - deps/ish/build-macos/ish 2>&1 | head -20
+
+      - name: 准备 Alpine rootfs（目录形式）
+        run: |
+          set -euo pipefail
+          curl -fSL -o /tmp/rootfs.tar.gz https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-3.21.3-aarch64.tar.gz
+          mkdir -p rootfs && tar -xzf /tmp/rootfs.tar.gz -C rootfs
+          ls rootfs | head
+          mkdir -p rootfs/tmp/aojit/shell rootfs/tmp/aojit/busybox rootfs/tmp/aojit/zlib rootfs/tmp/aojit/doc
+          cp deps/ish/benchmark/aojit/guest/shell/*.sh rootfs/tmp/aojit/shell/ 2>/dev/null || true
+          cp deps/ish/benchmark/aojit/guest/busybox/*.sh rootfs/tmp/aojit/busybox/ 2>/dev/null || true
+          cp deps/ish/benchmark/aojit/guest/zlib/*.sh rootfs/tmp/aojit/zlib/ 2>/dev/null || true
+          ls rootfs/tmp/aojit/*/ | head -20
+
+      - name: 自检：CLI 能跑 guest 且 JIT 可用
+        run: |
+          set -euo pipefail
+          ./deps/ish/build-macos/ish -r ./rootfs /bin/sh -c 'echo hello-from-guest; uname -m; head -2 /proc/ish/jit'
+          echo "--- 退出码 $? ---"
+
+      - name: 录制镜像
+        run: |
+          set -euo pipefail
+          mkdir -p out deps/aot
+          RECORDING_DIR=/tmp/rec; mkdir -p $RECORDING_DIR
+          for m in $(printf '%s' "$TARGETS" | tr ',' ' '); do
+            case "$m" in
+              musl)
+                mod="ld-musl"; wl="/tmp/aojit/shell/musl_train.sh"; outspec="aot_musl_1.2.5-r8.S" ;;
+              busybox)
+                mod="/bin/busybox"; wl="/tmp/aojit/busybox/busybox_train.sh"; outspec="aot_busybox_1.37.0-r8.S" ;;
+              zlib)
+                mod="libz.so"; wl="/tmp/aojit/zlib/zlib_train.sh"; outspec="aot_zlib_1.3.1-r2.S" ;;
+            esac
+            echo "=== 录制 $m (module=$mod, workload=$wl) ==="
+            RECORDING="$RECORDING_DIR/$m.rec" \
+              deps/ish/tools/jit_aot/record.sh \
+                deps/ish/build-macos/ish ./rootfs "$wl" "out/$outspec" "$mod" || echo "⚠️ $m 录制失败，继续"
+            ls -lh "out/$outspec" 2>/dev/null || true
+          done
+          echo "--- 成果 ---"; ls -lh out/
+
+      - name: 记录 abi 与镜像信息
+        run: |
+          {
+            echo "# AOJIT 录制结果"
+            echo
+            echo "| 文件 | 大小 |"
+            echo "|---|---|"
+            for f in out/*.S; do [ -f "$f" ] && echo "| $(basename "$f") | $(du -h "$f" | cut -f1) |"; done
+            echo
+            echo "## CLI 的 abi"
+            echo '```'
+            ./deps/ish/build-macos/ish -r ./rootfs /bin/sh -c 'head -9 /proc/ish/jit' || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          ./deps/ish/build-macos/ish -r ./rootfs /bin/sh -c 'head -9 /proc/ish/jit' > out/abi.txt || true
+          cat out/abi.txt || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aot-images
+          path: |
+            out/*.S
+            out/abi.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  build:
+    needs: record
+    runs-on: macos-26
+    timeout-minutes: 300
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: 取回录制好的镜像
+        uses: actions/download-artifact@v4
+        with:
+          name: aot-images
+          path: out
+
+      - name: 放入 deps/aot
+        run: |
+          mkdir -p deps/aot
+          cp out/*.S deps/aot/
+          ls -lh deps/aot/
+          echo "--- 录制时的 abi ---"; cat out/abi.txt || true
+
+      - name: 打印工具链版本
+        run: |
+          xcodebuild -version
+          echo "iPhoneOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+
+      - name: 安装构建依赖
+        run: |
+          set -euo pipefail
+          brew install ninja meson libarchive pkg-config ldid
+          brew install llvm
+          brew install lld || true
+          LLVM_BIN="$(brew --prefix llvm)/bin"
+          for dir in "$(brew --prefix lld 2>/dev/null)/bin" "$(brew --prefix llvm 2>/dev/null)/bin"; do
+            for f in ld.lld ld64.lld lld; do
+              if [ -x "$dir/$f" ] && [ "$dir" != "$LLVM_BIN" ]; then ln -sf "$dir/$f" "$LLVM_BIN/$f"; fi
+            done
+          done
+          echo "$LLVM_BIN" >> "$GITHUB_PATH"
+
+      - name: Set up Go 1.25
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache: false
+
+      - name: 原生依赖缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps/lame-build
+            deps/frameworks
+            deps/libs
+            deps/include
+            deps/resources
+            deps/ish/build-ios
+            ~/go/pkg/mod
+          key: ios-deps-${{ runner.os }}-${{ hashFiles('deps/*.sh', 'deps/ffmpeg-patch/**') }}
+          restore-keys: ios-deps-${{ runner.os }}-
+
+      - name: 构建原生依赖（含 AOT 归档）
+        run: |
+          set -euo pipefail
+          chmod +x deps/*.sh scripts/*.sh
+          # deps/libs 里可能缓存了不含镜像的 libish_aot.a，先清掉
+          rm -f deps/libs/libish_aot.a
+          ./deps/build_lame.sh
+          ./deps/build_ffmpeg.sh
+          ./deps/build_ish.sh
+          ./deps/prepare_alpine_rootfs.sh
+          ./deps/build_rclone_ios.sh
+          echo "--- libish_aot.a ---"; ls -lh deps/libs/libish_aot.a
+
+      - name: 配置文件
+        run: |
+          cd src/ios/Configs
+          [ -f ProviderCustomization.xcconfig ] || cp ProviderCustomization.xcconfig.example ProviderCustomization.xcconfig
+
+      - name: xcodebuild
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          xcodebuild -project src/ios/Minis.xcodeproj -scheme Minis -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" \
+            build 2>&1 | tee build/xcodebuild.log
+          APP=$(find build/Build/Products -name 'Minis.app' -maxdepth 3 | head -1)
+          [ -n "$APP" ] || { echo "找不到 Minis.app"; exit 1; }
+          echo "APP=$APP" >> "$GITHUB_ENV"
+
+      - name: 打包 IPA/TIPA（platset 权限，TrollStore 可直接装）
+        run: |
+          set -euo pipefail
+          cd "$(dirname "$APP")"
+          APP_NAME=$(basename "$APP")
+          rm -rf stage out && mkdir -p stage && cp -R "$APP_NAME" stage/
+          python3 - "$GITHUB_WORKSPACE/src/ios/Minis.entitlements" /tmp/aot.entitlements <<'PY'
+          import plistlib, sys
+          d = plistlib.load(open(sys.argv[1], "rb"))
+          d["platform-application"] = True
+          d["get-task-allow"] = True
+          d["run-unsigned-code"] = True
+          plistlib.dump(d, open(sys.argv[2], "wb"))
+          print("entitlements:", sorted(d))
+          PY
+          ENT=/tmp/aot.entitlements
+          mkdir -p out/Payload && cp -R stage/"$APP_NAME" out/Payload/
+          python3 - "$ENT" <<'PY'
+          import os, subprocess, sys
+          ent = sys.argv[1]
+          magic = {b"\xca\xfe\xba\xbe", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe",
+                   b"\xbe\xba\xfe\xca", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce"}
+          ok = fail = 0
+          for root, _d, files in os.walk("out/Payload"):
+              for f in files:
+                  p = os.path.join(root, f)
+                  try:
+                      head = open(p, "rb").read(4)
+                  except OSError:
+                      continue
+                  if head not in magic:
+                      continue
+                  r = subprocess.run(["ldid", f"-S{ent}", p], capture_output=True)
+                  ok += r.returncode == 0
+                  fail += r.returncode != 0
+          print(f"signed {ok}, failed {fail}")
+          PY
+          ( cd out && zip -qry "../Minis-AOJIT.ipa" Payload )
+          cp ../Minis-AOJIT.ipa ../Minis-AOJIT.tipa
+          ls -lh ../Minis-AOJIT.*
+          shasum -a 256 ../Minis-AOJIT.ipa | tee ../SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: minis-aojit
+          path: |
+            build/Build/Products/**/Minis-AOJIT.*
+            build/Build/Products/**/SHA256SUMS.txt
+            build/xcodebuild.log
+            deps/aot/*.S
+          if-no-files-found: error
+          retention-days: 14
