@@ -283,8 +283,8 @@ jobs:
           print(f"signed {ok}, failed {fail}")
           PY
           ( cd out && zip -qry "../Minis-AOJIT.ipa" Payload )
-          ls -lh ../Minis-AOJIT.ipa
-          shasum -a 256 ../Minis-AOJIT.ipa | tee ../SHA256SUMS.txt
+          ls -lh ./Minis-AOJIT.ipa
+          shasum -a 256 ./Minis-AOJIT.ipa | tee ./SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4
         with:
