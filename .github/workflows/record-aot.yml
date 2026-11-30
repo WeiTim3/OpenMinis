@@ -46,7 +46,7 @@ jobs:
 
   record:
     needs: packages
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 240
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -80,8 +80,8 @@ jobs:
           meson setup build-macos --buildtype=release \
             -Dkernel=ish -Dengine=asbestos -Dguest_arch=arm64 \
             -Djit=true -Djit_emit=true \
-            -Dc_args="-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0" \
-            -Dcpp_args="-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0"
+            -Dc_args="-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -Dposix_spawn_file_actions_addchdir=posix_spawn_file_actions_addchdir_np" \
+            -Dcpp_args="-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -Dposix_spawn_file_actions_addchdir=posix_spawn_file_actions_addchdir_np"
           ninja -C build-macos ish
           ls -lh build-macos/ish
           file build-macos/ish
