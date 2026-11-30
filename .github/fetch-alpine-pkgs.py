@@ -134,7 +134,11 @@ def main():
         total += len(data)
         print(f"  {n}-{v} ({len(data)//1024} KB)")
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as t:
-            t.extractall(outdir)
+            try:
+                # Python 3.12+ 默认会拒绝绝对路径符号链接（alpine 的 apk 里有 bin/sh）
+                t.extractall(outdir, filter="fully_trusted")
+            except TypeError:
+                t.extractall(outdir)
     print(f"共 {len(chosen)} 个包，{total//1048576} MB -> {outdir}")
     return 0
 
