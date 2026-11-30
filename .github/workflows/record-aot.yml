@@ -9,15 +9,37 @@ on:
       targets:
         description: "录制哪些模块"
         type: choice
-        options: ["musl,busybox", "musl,busybox,zlib"]
-        default: "musl,busybox"
+        options: ["musl,busybox", "musl,busybox,zlib", "python,node", "all"]
+        default: "all"
 
 concurrency:
   group: aot-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  packages:
+    # node / python 不能靠 guest 联网安装（iSH 无网络栈），所以先用 Linux 容器把
+    # aarch64 的包解到一个目录里，再交给 macOS 的录制 job。
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 用 Alpine 容器取 nodejs 22.23.5-r0（与设备同版本）
+        run: |
+          set -euo pipefail
+          mkdir -p overlay
+          docker run --rm -v "$PWD/overlay:/out" alpine:3.21 sh -c '
+            set -e
+            apk add --no-cache --arch aarch64 --root /out --initdb --no-scripts nodejs=22.23.5-r0
+            ls /out/usr/bin/node && du -sh /out
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-overlay
+          path: overlay
+          retention-days: 7
+
   record:
+    needs: packages
     runs-on: macos-26
     timeout-minutes: 240
     env:
@@ -75,6 +97,15 @@ jobs:
           codesign --force --sign - --entitlements /tmp/jit.entitlements deps/ish/build-macos/ish
           codesign -d --entitlements - deps/ish/build-macos/ish 2>&1 | head -20
 
+      - name: 取回 node 包目录与 python 分片
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p py-parts
+          gh release download aot-inputs --pattern 'py31215.part*' --dir py-parts --clobber || echo "⚠️ python 分片下载失败"
+          ls -lh py-parts | head -5
+
       - name: 准备 Alpine rootfs（目录形式）
         run: |
           set -euo pipefail
@@ -86,6 +117,28 @@ jobs:
           cp deps/ish/benchmark/aojit/guest/busybox/*.sh rootfs/tmp/aojit/busybox/ 2>/dev/null || true
           cp deps/ish/benchmark/aojit/guest/zlib/*.sh rootfs/tmp/aojit/zlib/ 2>/dev/null || true
           ls rootfs/tmp/aojit/*/ | head -20
+
+      - name: 把 node / python 放进 rootfs
+        run: |
+          set -euo pipefail
+          # node（Linux 容器里装的 aarch64 包）
+          if [ -d node-overlay ]; then
+            cp -R node-overlay/. rootfs/ 2>/dev/null || true
+            ls -l rootfs/usr/bin/node || echo "⚠️ node 未就位"
+          fi
+          # python 3.12.15（从设备导出的真实二进制，build-id 必须一致）
+          if ls py-parts/py31215.part* >/dev/null 2>&1; then
+            cat py-parts/py31215.part* > /tmp/py.tgz
+            tar -xzf /tmp/py.tgz -C rootfs
+            ls -l rootfs/usr/bin/python3.12 rootfs/usr/lib/libpython3.12.so.1.0 || echo "⚠️ python 未就位"
+          fi
+          # python / node 的训练脚本
+          mkdir -p rootfs/tmp/aojit/py rootfs/tmp/aojit/node
+          cp deps/ish/benchmark/aojit/guest/py/*.sh rootfs/tmp/aojit/py/ 2>/dev/null || true
+          cp deps/ish/benchmark/aojit/guest/py/*.py rootfs/tmp/aojit/py/ 2>/dev/null || true
+          cp deps/ish/benchmark/aojit/guest/node/*.sh rootfs/tmp/aojit/node/ 2>/dev/null || true
+          cp deps/ish/benchmark/aojit/guest/node/*.js rootfs/tmp/aojit/node/ 2>/dev/null || true
+          ls rootfs/tmp/aojit/py rootfs/tmp/aojit/node 2>/dev/null | head
 
       - name: 自检：CLI 能跑 guest 且 JIT 可用
         run: |
@@ -106,6 +159,10 @@ jobs:
                 mod="/bin/busybox"; wl="/tmp/aojit/busybox/busybox_train.sh"; outspec="aot_busybox_1.37.0-r8.S" ;;
               zlib)
                 mod="libz.so"; wl="/tmp/aojit/zlib/zlib_train.sh"; outspec="aot_zlib_1.3.1-r2.S" ;;
+              python)
+                mod="libpython3.12"; wl="/tmp/aojit/py/python_train.sh"; outspec="aot_python3_3.12.15-r0.S" ;;
+              node)
+                mod="/usr/bin/node"; wl="/tmp/aojit/node/node_train.sh"; outspec="aot_nodejs_22.23.5-r0.S" ;;
             esac
             echo "=== 录制 $m (module=$mod, workload=$wl) ==="
             RECORDING="$RECORDING_DIR/$m.rec" \
