@@ -224,6 +224,14 @@ jobs:
           cd src/ios/Configs
           [ -f ProviderCustomization.xcconfig ] || cp ProviderCustomization.xcconfig.example ProviderCustomization.xcconfig
 
+      - name: 缓存 DerivedData（二次构建可省掉 ~20 分钟 Swift 编译）
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: dd-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            dd-${{ runner.os }}-
+
       - name: xcodebuild
         run: |
           set -euo pipefail
@@ -231,6 +239,7 @@ jobs:
           xcodebuild -project src/ios/Minis.xcodeproj -scheme Minis -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" \
+            DEBUG_INFORMATION_FORMAT=dwarf \
             build 2>&1 | tee build/xcodebuild.log
           APP=$(find build/Build/Products -name 'Minis.app' -maxdepth 3 | head -1)
           [ -n "$APP" ] || { echo "找不到 Minis.app"; exit 1; }
@@ -274,15 +283,14 @@ jobs:
           print(f"signed {ok}, failed {fail}")
           PY
           ( cd out && zip -qry "../Minis-AOJIT.ipa" Payload )
-          cp ../Minis-AOJIT.ipa ../Minis-AOJIT.tipa
-          ls -lh ../Minis-AOJIT.*
+          ls -lh ../Minis-AOJIT.ipa
           shasum -a 256 ../Minis-AOJIT.ipa | tee ../SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4
         with:
           name: minis-aojit
           path: |
-            build/Build/Products/**/Minis-AOJIT.*
+            build/Build/Products/**/Minis-AOJIT.ipa
             build/Build/Products/**/SHA256SUMS.txt
             build/xcodebuild.log
             deps/aot/*.S
