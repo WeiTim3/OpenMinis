@@ -29,7 +29,7 @@ jobs:
           mkdir -p overlay
           docker run --rm -v "$PWD/overlay:/out" alpine:3.21 sh -c '
             set -e
-            mkdir -p /out/etc/apk /out/rootfs /out/apks
+            mkdir -p /out/etc/apk /out/lib/apk/db /out/rootfs /out/apks
             cp /etc/apk/repositories /out/etc/apk/repositories
             cp -R /etc/apk/keys /out/etc/apk/keys 2>/dev/null || true
             echo aarch64 > /out/etc/apk/arch
