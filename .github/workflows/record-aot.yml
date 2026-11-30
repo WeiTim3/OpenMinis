@@ -29,11 +29,13 @@ jobs:
           mkdir -p overlay
           docker run --rm -v "$PWD/overlay:/out" alpine:3.21 sh -c '
             set -e
-            apk update > /dev/null
-            mkdir -p /out/apks
-            apk fetch --arch aarch64 --recursive -o /out/apks nodejs=22.23.5-r0
-            ls /out/apks | head -20
-            mkdir -p /out/rootfs
+            mkdir -p /out/etc/apk /out/rootfs /out/apks
+            cp /etc/apk/repositories /out/etc/apk/repositories
+            cp -R /etc/apk/keys /out/etc/apk/keys 2>/dev/null || true
+            echo aarch64 > /out/etc/apk/arch
+            apk --root /out update
+            apk --root /out fetch --recursive -o /out/apks nodejs=22.23.5-r0
+            ls /out/apks
             for f in /out/apks/*.apk; do tar -xzf "$f" -C /out/rootfs; done
             rm -rf /out/apks
             ls -l /out/rootfs/usr/bin/node
