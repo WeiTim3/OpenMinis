@@ -23,24 +23,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: 用 Alpine 容器下载并解开 nodejs 22.23.5-r0（aarch64）
+      - name: 解析并下载 nodejs 22.23.5-r0 及其依赖（aarch64）
         run: |
           set -euo pipefail
           mkdir -p overlay
-          docker run --rm -v "$PWD/overlay:/out" alpine:3.21 sh -c '
-            set -e
-            mkdir -p /out/etc/apk /out/lib/apk/db /out/rootfs /out/apks
-            cp /etc/apk/repositories /out/etc/apk/repositories
-            cp -R /etc/apk/keys /out/etc/apk/keys 2>/dev/null || true
-            echo aarch64 > /out/etc/apk/arch
-            apk --root /out update
-            apk --root /out fetch --recursive -o /out/apks nodejs=22.23.5-r0
-            ls /out/apks
-            for f in /out/apks/*.apk; do tar -xzf "$f" -C /out/rootfs; done
-            rm -rf /out/apks
-            ls -l /out/rootfs/usr/bin/node
-            du -sh /out/rootfs
-          '
+          python3 .github/fetch-alpine-pkgs.py v3.21 nodejs=22.23.5-r0 overlay/rootfs musl,ca-certificates
+          ls -l overlay/rootfs/usr/bin/node
+          du -sh overlay/rootfs
 
       - uses: actions/upload-artifact@v4
         with:
