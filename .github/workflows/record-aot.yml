@@ -11,6 +11,11 @@ on:
         type: choice
         options: ["musl,busybox", "musl,busybox,zlib", "python,node", "all"]
         default: "all"
+      build_app:
+        description: "录制完是否继续构建 iOS 包"
+        type: choice
+        options: ["yes", "no"]
+        default: "yes"
 
 concurrency:
   group: aot-${{ github.ref }}
@@ -147,6 +152,19 @@ jobs:
           ./deps/ish/build-macos/ish -r ./rootfs /bin/sh -c 'echo hello-from-guest; ls / | head -3; head -2 /proc/ish/jit'
           echo "--- 退出码 $? ---"
 
+      - name: 自检 python / node 能否在 guest 里运行
+        run: |
+          set +e
+          echo "=== python ==="
+          ./deps/ish/build-macos/ish -r ./rootfs /usr/bin/python3 -V 2>&1 | head -5
+          echo "exit=$?"
+          ./deps/ish/build-macos/ish -r ./rootfs /usr/bin/python3 -c 'print("hello from python")' 2>&1 | head -10
+          echo "=== node ==="
+          ./deps/ish/build-macos/ish -r ./rootfs /usr/bin/node -v 2>&1 | head -5
+          ./deps/ish/build-macos/ish -r ./rootfs /usr/bin/node -e 'console.log("hello from node")' 2>&1 | head -10
+          echo "=== 文件 ==="
+          ls -l rootfs/usr/lib/libpython3.12.so.1.0 rootfs/usr/bin/node 2>&1 | head -4
+
       - name: 录制镜像
         run: |
           set -euo pipefail
@@ -202,6 +220,7 @@ jobs:
 
   build:
     needs: record
+    if: inputs.build_app == 'yes'
     runs-on: macos-26
     timeout-minutes: 300
     env:
