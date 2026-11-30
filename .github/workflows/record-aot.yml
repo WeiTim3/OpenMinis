@@ -152,6 +152,7 @@ jobs:
           set -euo pipefail
           mkdir -p out deps/aot
           RECORDING_DIR=/tmp/rec; mkdir -p $RECORDING_DIR
+          [ "$TARGETS" = "all" ] && TARGETS="musl,busybox,zlib,python,node"
           for m in $(printf '%s' "$TARGETS" | tr ',' ' '); do
             case "$m" in
               musl)
