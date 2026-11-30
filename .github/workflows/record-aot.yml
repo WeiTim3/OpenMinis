@@ -51,7 +51,9 @@ jobs:
           cd deps/ish
           meson setup build-macos --buildtype=release \
             -Dkernel=ish -Dengine=asbestos -Dguest_arch=arm64 \
-            -Djit=true -Djit_emit=true
+            -Djit=true -Djit_emit=true \
+            -Dc_args="-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0" \
+            -Dcpp_args="-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0"
           ninja -C build-macos ish
           ls -lh build-macos/ish
           file build-macos/ish
@@ -88,7 +90,7 @@ jobs:
       - name: 自检：CLI 能跑 guest 且 JIT 可用
         run: |
           set -euo pipefail
-          ./deps/ish/build-macos/ish -r ./rootfs /bin/sh -c 'echo hello-from-guest; uname -m; head -2 /proc/ish/jit'
+          ./deps/ish/build-macos/ish -r ./rootfs /bin/sh -c 'echo hello-from-guest; ls / | head -3; head -2 /proc/ish/jit'
           echo "--- 退出码 $? ---"
 
       - name: 录制镜像
