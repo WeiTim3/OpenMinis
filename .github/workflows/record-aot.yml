@@ -29,8 +29,10 @@ jobs:
           mkdir -p overlay
           docker run --rm -v "$PWD/overlay:/out" alpine:3.21 sh -c '
             set -e
-            apk add --no-cache --arch aarch64 --root /out --initdb --no-scripts nodejs=22.23.5-r0
-            ls /out/usr/bin/node && du -sh /out
+            mkdir -p /out/etc/apk
+            cp -R /etc/apk/repositories /etc/apk/keys /out/etc/apk/ 2>/dev/null || cp /etc/apk/repositories /out/etc/apk/
+            apk add --root /out --initdb --arch aarch64 --no-scripts --no-cache nodejs=22.23.5-r0
+            ls -l /out/usr/bin/node && du -sh /out
           '
       - uses: actions/upload-artifact@v4
         with:
